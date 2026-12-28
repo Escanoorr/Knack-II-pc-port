@@ -1,0 +1,223 @@
+# Knack II + DLSS, built from the project's own published sources.
+# 1. runtime: the official sources ZIP of the chosen release, with knack2-dlss/knack2-dlss.patch applied
+#             (DLSS in the menu, preset K), built with MSYS2 CLANG64 exactly as docs/DESENVOLVIMENTO_WINDOWS.md says.
+# 2. bridge:  tlg_dlss.dll (MSVC) and NVIDIA's nvngx_dlss.dll, from the DLSS SDK pinned below.
+# 3. bundle:  knack2-dlss-teste.zip, to be unpacked over the game folder (port/out/...). For your own use only:
+#             NVIDIA's licence governs nvngx_dlss.dll; do not publish it.
+name: Knack II DLSS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Knack II release to build (the number in its tag knack2-Version-<number>)"
+        required: true
+        default: "0.18.7"
+
+permissions:
+  contents: read
+
+env:
+  DLSS_SDK_COMMIT: 9981c6350dc58c0ce21f024fd65e31e851c31689
+  VULKAN_HEADERS_TAG: vulkan-sdk-1.4.357.0
+
+jobs:
+  runtime:
+    name: Runtime (knack2-runtime.exe)
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Official sources
+        shell: pwsh
+        run: |
+          $v = '${{ inputs.version }}'
+          if ($v -notmatch '^[0-9]+(\.[0-9]+)+$') { throw "Not a version number: $v" }
+          $base = "https://github.com/Hyant4/Knack-II-pc-port/releases/download/knack2-Version-$v"
+          New-Item -ItemType Directory -Force C:/k2 | Out-Null
+          Invoke-WebRequest "$base/Knack-II-sources-V$v.zip" -OutFile C:/k2/src.zip
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile C:/k2/sums.txt
+          $line = Get-Content C:/k2/sums.txt | Where-Object { $_ -match ('Knack-II-sources-V' + [regex]::Escape($v) + '\.zip') } | Select-Object -First 1
+          if (-not $line) { throw 'The sources ZIP is not listed in SHA256SUMS.txt' }
+          $want = ($line.Trim() -split '\s+')[0].ToLower()
+          $got = (Get-FileHash C:/k2/src.zip -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "SHA-256 of the sources ZIP differs: wanted $want, got $got" }
+          Write-Host "Sources ZIP verified: $got"
+          Expand-Archive C:/k2/src.zip -DestinationPath C:/k2 -Force
+      - name: DLSS patch
+        shell: pwsh
+        run: |
+          Push-Location "C:/k2/Knack-II-sources-V${{ inputs.version }}"
+          git apply --whitespace=nowarn -p1 "$env:GITHUB_WORKSPACE/knack2-dlss/knack2-dlss.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'The DLSS patch does not apply to this version of the sources.' }
+          Pop-Location
+          Write-Host 'DLSS patch applied.'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git patch
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-vulkan-headers
+            mingw-w64-clang-x86_64-vulkan-loader
+            mingw-w64-clang-x86_64-vulkan-memory-allocator
+            mingw-w64-clang-x86_64-glslang
+            mingw-w64-clang-x86_64-sdl3
+            mingw-w64-clang-x86_64-fmt
+            mingw-w64-clang-x86_64-boost
+            mingw-w64-clang-x86_64-robin-map
+            mingw-w64-clang-x86_64-xxhash
+            mingw-w64-clang-x86_64-ffmpeg
+            mingw-w64-clang-x86_64-zydis
+            mingw-w64-clang-x86_64-freetype
+            mingw-w64-clang-x86_64-spirv-tools
+            mingw-w64-clang-x86_64-spirv-headers
+            mingw-w64-clang-x86_64-spirv-cross
+      - name: Build the runtime
+        shell: msys2 {0}
+        run: |
+          cd "/c/k2/Knack-II-sources-V${{ inputs.version }}/port"
+          export TLG_LTO=OFF
+          export TLG_BUILD_JOBS="$(nproc)"
+          bash build.sh
+          ls -la out/tlg-probe.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: C:/k2/Knack-II-sources-V${{ inputs.version }}/port/out/tlg-probe.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-build-log
+          path: C:/k2/Knack-II-sources-V${{ inputs.version }}/port/out/gpu-build.log
+          if-no-files-found: ignore
+
+  bridge:
+    name: DLSS bridge (tlg_dlss.dll)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Official sources (only the bridge is built from them)
+        run: |
+          $v = '${{ inputs.version }}'
+          if ($v -notmatch '^[0-9]+(\.[0-9]+)+$') { throw "Not a version number: $v" }
+          $base = "https://github.com/Hyant4/Knack-II-pc-port/releases/download/knack2-Version-$v"
+          New-Item -ItemType Directory -Force C:/k2 | Out-Null
+          Invoke-WebRequest "$base/Knack-II-sources-V$v.zip" -OutFile C:/k2/src.zip
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile C:/k2/sums.txt
+          $line = Get-Content C:/k2/sums.txt | Where-Object { $_ -match ('Knack-II-sources-V' + [regex]::Escape($v) + '\.zip') } | Select-Object -First 1
+          if (-not $line) { throw 'The sources ZIP is not listed in SHA256SUMS.txt' }
+          $want = ($line.Trim() -split '\s+')[0].ToLower()
+          $got = (Get-FileHash C:/k2/src.zip -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "SHA-256 of the sources ZIP differs: wanted $want, got $got" }
+          Expand-Archive C:/k2/src.zip -DestinationPath C:/k2 -Force
+      - name: NVIDIA DLSS SDK
+        run: |
+          git init C:/dlss-sdk
+          git -C C:/dlss-sdk fetch --depth 1 https://github.com/NVIDIA/DLSS $env:DLSS_SDK_COMMIT
+          git -C C:/dlss-sdk checkout FETCH_HEAD
+          foreach ($file in 'include/nvsdk_ngx_vk.h', 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib', 'lib/Windows_x86_64/rel/nvngx_dlss.dll', 'LICENSE.txt') {
+              if (-not (Test-Path "C:/dlss-sdk/$file")) { throw "The DLSS SDK checkout has no $file" }
+          }
+      - name: Vulkan headers
+        run: git clone --depth 1 --branch $env:VULKAN_HEADERS_TAG https://github.com/KhronosGroup/Vulkan-Headers C:/vulkan-headers
+      # The runner's Visual Studio changes with its image, so none is named: the newest one with the C++ x64
+      # tools is found, its compiler environment loaded, and NMake builds the DLL (the Visual Studio
+      # generators are the fallback).
+      - name: Build tlg_dlss.dll
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'No Visual Studio with the C++ x64 tools was found on this runner' }
+          Write-Host "Visual Studio: $vs"
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+          # A small .bat keeps the quotes around the path out of PowerShell's argument passing.
+          $bat = Join-Path $env:RUNNER_TEMP 'msvc-env.bat'
+          Set-Content -Path $bat -Encoding ascii -Value "@echo off", "call `"$vcvars`" >nul", "set"
+          cmd /c $bat | ForEach-Object {
+              if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
+          }
+          Write-Host ("cl.exe: " + (Get-Command cl -ErrorAction Stop).Source)
+          $bridge = "C:/k2/Knack-II-sources-V${{ inputs.version }}/port/gpu/dlss_bridge"
+          $attempts = @(
+              @{ Generator = 'NMake Makefiles';       Configure = @('-DCMAKE_BUILD_TYPE=Release'); Build = @() },
+              @{ Generator = 'Visual Studio 18 2026'; Configure = @('-A', 'x64');                  Build = @('--config', 'Release') },
+              @{ Generator = 'Visual Studio 17 2022'; Configure = @('-A', 'x64');                  Build = @('--config', 'Release') }
+          )
+          $built = $false
+          foreach ($attempt in $attempts) {
+              Write-Host "::group::cmake, generator $($attempt.Generator)"
+              Remove-Item C:/k2/bridge-build -Recurse -Force -ErrorAction SilentlyContinue
+              $configure = $attempt.Configure
+              $build = $attempt.Build
+              cmake -S $bridge -B C:/k2/bridge-build -G $attempt.Generator @configure `
+                  "-DDLSS_SDK_ROOT=C:/dlss-sdk" "-DVULKAN_INCLUDE=C:/vulkan-headers/include"
+              $ok = ($LASTEXITCODE -eq 0)
+              if ($ok) {
+                  cmake --build C:/k2/bridge-build @build
+                  $ok = ($LASTEXITCODE -eq 0)
+              }
+              Write-Host '::endgroup::'
+              if ($ok) { $built = $true; Write-Host "Built with $($attempt.Generator)"; break }
+              Write-Host "Generator $($attempt.Generator) failed; trying the next one"
+          }
+          if (-not $built) { throw 'The DLSS bridge could not be built with any generator' }
+      - name: Gather
+        run: |
+          New-Item -ItemType Directory -Force dlss | Out-Null
+          $dll = Get-ChildItem C:/k2/bridge-build -Recurse -Filter tlg_dlss.dll | Select-Object -First 1
+          if (-not $dll) { throw 'tlg_dlss.dll was not built' }
+          Copy-Item $dll.FullName dlss/
+          Copy-Item C:/dlss-sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll dlss/
+          Copy-Item C:/dlss-sdk/LICENSE.txt dlss/NVIDIA-DLSS-LICENSE.txt
+          $version = (Get-Item dlss/nvngx_dlss.dll).VersionInfo.FileVersion
+          "nvngx_dlss.dll version: $version" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          Get-FileHash dlss/*.dll -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+              Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dlss
+          path: dlss/
+          if-no-files-found: error
+
+  bundle:
+    name: Bundle (knack2-dlss-teste.zip)
+    needs: [runtime, bridge]
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: parts/runtime
+      - uses: actions/download-artifact@v4
+        with:
+          name: dlss
+          path: parts/dlss
+      - name: Assemble
+        run: |
+          New-Item -ItemType Directory -Force bundle/port/out | Out-Null
+          # the launcher looks for knack2-runtime.exe (or tlg-probe.exe): the new build takes the public name
+          Copy-Item parts/runtime/tlg-probe.exe bundle/port/out/knack2-runtime.exe
+          Copy-Item parts/dlss/tlg_dlss.dll, parts/dlss/nvngx_dlss.dll bundle/port/out/
+          Copy-Item parts/dlss/NVIDIA-DLSS-LICENSE.txt bundle/
+          Copy-Item knack2-dlss/LEIA-ME-TESTE.txt bundle/LEIA-ME-TESTE.txt
+          Get-ChildItem bundle -Recurse -File | ForEach-Object { "{0,12:N0}  {1}" -f $_.Length, $_.FullName.Substring((Resolve-Path bundle).Path.Length + 1) }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knack2-dlss-teste
+          path: bundle/
+          if-no-files-found: error
