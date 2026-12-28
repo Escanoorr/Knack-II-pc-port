@@ -1,0 +1,85 @@
+diff -ruN a/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp b/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp
+--- a/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp	2026-12-21 20:19:49.085189432 +0000
++++ b/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp	2026-12-21 20:19:49.837743366 +0000
+@@ -206,7 +206,7 @@
+     impl->feature.reset();
+     const TlgDlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
+                                 desc.output_height, desc.quality,      0,
+-                                0,                  desc.hdr ? 1 : 0};
++                                static_cast<u32>(desc.preset), desc.hdr ? 1 : 0};
+     if (!impl->api->CreateFeature(command, &feature)) {
+         return false;
+     }
+diff -ruN a/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h b/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h
+--- a/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h	2026-12-21 20:19:49.085284910 +0000
++++ b/port/gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h	2026-12-21 20:19:49.837168888 +0000
+@@ -47,6 +47,7 @@
+         u32 input_width, input_height, output_width, output_height;
+         int quality;
+         bool hdr;
++        int preset = 0;  ///< render preset hint: 0 = the library's default, 10 = J, 11 = K
+         bool operator==(const FeatureDesc&) const = default;
+     };
+     struct Frame {
+diff -ruN a/port/gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp b/port/gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp
+--- a/port/gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp	2026-12-21 20:19:49.092685156 +0000
++++ b/port/gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp	2026-12-21 20:19:49.839095917 +0000
+@@ -2178,11 +2178,24 @@
+            !dlss_failed;
+ }
+ 
++namespace {
++/// DLSS render preset: K (11) by default, J (10) or the library's own default (0) with TLG_DLSS_PRESET.
++int DlssPreset() {
++    static const int preset = [] {
++        const char* env = std::getenv("TLG_DLSS_PRESET");
++        const int value = (env && env[0]) ? std::atoi(env) : 11;
++        return (value == 0 || value == 10 || value == 11) ? value : 11;
++    }();
++    return preset;
++}
++} // namespace
++
+ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource& color,
+                                   const Dlss::Resource& depth, u32 w, u32 h, u32 ow, u32 oh,
+                                   float frame_ms, bool hdr) {
+     Dlss* dlss = Dlss::Get();
+-    const Dlss::FeatureDesc desc{w, h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)), hdr};
++    const Dlss::FeatureDesc desc{w, h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)), hdr,
++                                 DlssPreset()};
+     bool ok = true;
+     if (!dlss->HasFeature(desc)) {
+         // The previous feature may still be in use by submitted work; `cmdbuf` stays open.
+diff -ruN a/port/gpu/shim/tlg_overlay.cpp b/port/gpu/shim/tlg_overlay.cpp
+--- a/port/gpu/shim/tlg_overlay.cpp	2026-12-21 20:19:49.097234410 +0000
++++ b/port/gpu/shim/tlg_overlay.cpp	2026-12-21 20:19:49.853706709 +0000
+@@ -392,12 +392,14 @@
+         if (profile && (std::strcmp(profile, "CUSA08014-01.00") == 0 ||
+             std::strcmp(profile, "CUSA08014-01.01") == 0 ||
+             std::strcmp(profile, "CUSA07670-01.01") == 0)) {
+-            static const char* const providers[] = {TL("Off", "Desligado"), "FSR 3.1", "FSR 4"};
++            static const char* const providers[] = {TL("Off", "Desligado"), "FSR 3.1", "FSR 4", "DLSS"};
++            static const int provider_values[] = {TlgSettings::UpscalerOff, TlgSettings::UpscalerFsr3,
++                                                  TlgSettings::UpscalerFsr4, TlgSettings::UpscalerDlss};
+             static const char* const presets[] = {"Native AA", TL("Quality", "Qualidade"),
+                                                  TL("Balanced", "Equilibrado"), TL("Performance", "Desempenho")};
+-            ChoiceRow(TL("Temporal FSR", "FSR temporal"), s.upscaler, providers, nullptr, 3,
+-                      TL("Replaces the native temporal pass before UI. FSR 4 requires model assets.",
+-                         "Substitui o passe temporal antes da interface. FSR 4 requer os arquivos do modelo."));
++            ChoiceRow(TL("Temporal upscaler", "Upscaler temporal"), s.upscaler, providers, provider_values, 4,
++                      TL("Replaces the native temporal pass before UI. FSR 4 requires model assets. DLSS needs an NVIDIA RTX GPU and tlg_dlss.dll plus nvngx_dlss.dll next to the game.",
++                         "Substitui o passe temporal antes da interface. FSR 4 requer os arquivos do modelo. DLSS exige uma GPU NVIDIA RTX e tlg_dlss.dll e nvngx_dlss.dll ao lado do jogo."));
+             static const char* const internal[] = {TL("Automatic (FSR / 1080p)", "Automática (FSR / 1080p)"),
+                 "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160"};
+             ChoiceRow(TL("Internal resolution (next session)", "Resolução interna (próxima sessão)"),
+@@ -411,6 +413,10 @@
+             ImGui::EndDisabled();
+             InfoRow(TL("Temporal pass", "Passe temporal"), s.temporal_applied ? TL("applied", "aplicado") : TL("native", "nativo"));
+             if (const char* problem = s.fsr4_problem.load()) InfoRow("FSR 4", problem);
++            if (s.upscaler == TlgSettings::UpscalerDlss && !s.dlss_supported) {
++                InfoRow("DLSS", s.dlss_problem.load() ? s.dlss_problem.load()
++                                                      : TL("not available", "indisponível"));
++            }
+         }
+         CheckRow(TL("Upscale with FSR 1", "Ampliar com FSR 1"), s.fsr1,
+                  TL("Enlarges the game image when it is smaller than the window (spatial filter, no shimmer).", "Amplia a imagem do jogo quando ela é menor que a janela (filtro espacial, sem tremor)."));

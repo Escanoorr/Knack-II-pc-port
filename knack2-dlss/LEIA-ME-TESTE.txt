@@ -1,0 +1,25 @@
+KNACK II + DLSS - TESTE 1  (feito a partir das fontes oficiais da 0.18.7)
+
+O que vem neste pacote (tudo em port\out):
+  knack2-runtime.exe   o programa do jogo, igual ao da 0.18.7 mas com "DLSS" no menu
+  tlg_dlss.dll         a ponte do DLSS (compilada a partir das fontes do proprio projeto)
+  nvngx_dlss.dll       a DLL da NVIDIA (uso pessoal; a licenca esta em NVIDIA-DLSS-LICENSE.txt - nao publique)
+
+INSTALAR (nesta ordem):
+  1) Feche o jogo e o launcher.
+  2) Na pasta do jogo (a que tem "Knack II.exe") abra port\out e RENOMEIE knack2-runtime.exe para
+     knack2-runtime.exe.original. Esse e o seu backup. Faca isso ANTES do passo 3.
+  3) Extraia este zip POR CIMA da pasta do jogo (as pastas port\out se encontram).
+  4) Abra o launcher e clique em PLAY.
+
+TESTAR:
+  - No jogo: Insert (ou R3+L2) > aba Image > "Temporal upscaler" > escolha DLSS.
+    Deixe "Temporal FSR quality" em Native AA (e o DLAA) e a resolucao interna como estava.
+  - Se aparecer uma linha "DLSS: ..." com um motivo, ou a opcao nao fizer efeito, tire um print: o motivo e o que eu preciso.
+  - Para comparar, tire UM print PARADO, no mesmo lugar e momento, com cada opcao: FSR 3.1 e DLSS
+    (e, se quiser, FSR 4). Nomeie os prints com o nome da opcao.
+  - Depois de testar o DLSS, feche o jogo e pegue o log mais recente: procure a pasta "session-AAAAMMDD-HHMMSS"
+    mais nova e o arquivo que termina em knack2-runtime.log. Me mande esse arquivo.
+
+VOLTAR AO ORIGINAL: apague o knack2-runtime.exe novo e tire o ".original" do nome do backup.
+(As duas DLLs podem ficar; sem o programa novo elas nao fazem nada.)
